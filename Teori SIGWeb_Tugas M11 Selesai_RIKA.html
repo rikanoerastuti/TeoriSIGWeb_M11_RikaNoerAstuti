@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WebGIS USA - Rika Noer Astuti</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@v10.6.1/ol.css">
+  <script src="https://cdn.jsdelivr.net/npm/ol@v10.6.1/dist/ol.js"></script>
+  <style>
+    html, body { margin:0; padding:0; width:100%; height:100%; font-family: 'Inter', -apple-system, sans-serif; color:#1e293b; }
+    #map { width:100vw; height:100vh; background:#cbd5e1; }
+    
+    .panel { position:absolute; z-index:10; background:rgba(255,255,255,0.96); border-radius:12px; box-shadow: 0 4px 20px rgba(0,0,0,0.15); }
+    .log { left:16px; top:16px; width:380px; max-height:220px; overflow:auto; padding:12px; }
+    .control { right:16px; top:16px; width:320px; padding:20px; }
+    
+    h3 { margin:0 0 10px; font-size:11px; letter-spacing:.08em; color:#64748b; text-transform:uppercase; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; }
+    .row { display:flex; align-items:center; gap:10px; margin:10px 0; font-size:14px; font-weight: 500; cursor: pointer; }
+    .swatch { width:16px; height:16px; border-radius:4px; display:inline-block; border: 1px solid rgba(0,0,0,0.1); }
+    
+    /* Indikator Warna Baru */
+    .color-wms { background:#059669; } /* Hijau Emerald */
+    .color-wfs { background:#f59e0b; } /* Oranye Amber */
+    
+    .status { color:#059669; font-size:12px; font-weight:700; margin-top:8px; }
+    select, button { width:100%; padding:10px; border-radius:8px; border:1px solid #cbd5e1; font-size:14px; margin-top:5px; }
+    button { background:#0f172a; border:0; color:white; font-weight:600; cursor:pointer; }
+    
+    .entry { font-size:10px; padding:4px 0; border-bottom:1px solid #f1f5f9; color: #475569; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .label { color:white; border-radius:4px; padding:2px 5px; margin-right:5px; font-weight:700; }
+    .wms { background:#059669; } .wfs { background:#f59e0b; } .gfi { background:#6366f1; }
+
+    /* Popup Luas & Populasi */
+    .ol-popup { position:absolute; background:white; border-radius:10px; padding:14px; min-width:200px; box-shadow:0 10px 25px rgba(0,0,0,0.2); font-size:13px; transform:translate(-50%, -105%); border: 1px solid #e2e8f0; }
+    .popup-header { font-weight: 800; color: #1e293b; display: block; margin-bottom: 8px; border-bottom: 2px solid #f59e0b; padding-bottom: 4px; }
+    .data-row { display: flex; justify-content: space-between; margin-bottom: 4px; }
+    .data-key { color: #64748b; }
+    .data-val { font-weight: 700; color: #0f172a; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <section class="panel log">
+    <h3>Activity Log <button style="width:auto; padding:2px 8px; font-size:10px; float:right;" id="btn-clear-log">x</button></h3>
+    <div id="request-log-entries"></div>
+  </section>
+
+  <section class="panel control">
+    <h3>Basemap</h3>
+    <label class="row">
+      <input type="radio" name="basemap" value="osm" checked>
+      <span class="swatch" style="background:#94a3b8"></span> OSM
+    </label>
+    <label class="row">
+      <input type="radio" name="basemap" value="none">
+      <span class="swatch" style="background:#f1f5f9; border: 1px solid #ccc;"></span> No Basemap
+    </label>
+
+    <h3 style="margin-top:20px">Layers</h3>
+    <label class="row">
+      <input id="toggle-wms" type="checkbox" checked>
+      <span class="swatch" style="background:#059669"></span> WMS
+    </label>
+    <label class="row">
+      <input id="toggle-wfs" type="checkbox" checked>
+      <span class="swatch style="background:#b45309"></span> WFS
+    </label>
+
+    <h3 style="margin-top:20px">Filter Data</h3>
+    <select id="state-filter">
+      <option value="">-- Pilih Negara Bagian --</option>
+      <option value="STATE_NAME='California'">California</option>
+      <option value="STATE_NAME='Texas'">Texas</option>
+      <option value="STATE_NAME='Florida'">Florida</option>
+      <option value="STATE_NAME='New York'">New York</option>
+      <option value="STATE_NAME='Washington'">Washington</option>
+    </select>
+    <p id="filter-status" class="status">Sistem Aktif</p>
+    
+    <button id="btn-wfs-extent">Zoom Ke Fokus Data</button>
+  </section>
+
+  <script>
+    const WMS_URL = "https://ahocevar.com/geoserver/wms";
+    const WFS_URL = "https://ahocevar.com/geoserver/wfs";
+    const LAYER = "topp:states";
+
+    // 1. BASELAYER
+    const baseLayer = new ol.layer.Tile({ source: new ol.source.OSM() });
+
+    // 2. WMS LAYER 
+    const wmsSource = new ol.source.TileWMS({
+      url: WMS_URL,
+      params: { 'LAYERS': LAYER, 'TILED': true, 'TRANSPARENT': true },
+      serverType: 'geoserver',
+      crossOrigin: 'anonymous'
+    });
+
+    const wmsLayer = new ol.layer.Tile({
+      source: wmsSource,
+      opacity: 0.6
+    });
+
+    // warna WMS
+    wmsLayer.on('postrender', function (event) {
+      const context = event.context;
+      context.filter = 'hue-rotate(60deg) brightness(0.8) saturate(1.5)';
+    });
+
+    // 3. WFS LAYER 
+    function wfsStyle(feature) {
+      return new ol.style.Style({
+        stroke: new ol.style.Stroke({
+          color: '#b45309', // Dark Amber untuk border
+          width: 2
+        }),
+        fill: new ol.style.Fill({
+          color: 'rgba(245, 158, 11, 0.5)' // Amber transparan
+        }),
+        text: new ol.style.Text({
+          text: feature.get("STATE_ABBR"),
+          font: 'bold 12px sans-serif',
+          fill: new ol.style.Fill({ color: '#451a03' }),
+          stroke: new ol.style.Stroke({ color: '#fff', width: 2 })
+        })
+      });
+    }
+
+    const wfsSource = new ol.source.Vector({ format: new ol.format.GeoJSON() });
+    const wfsLayer = new ol.layer.Vector({
+      source: wfsSource,
+      style: wfsStyle
+    });
+
+    // 4. MAP
+    const map = new ol.Map({
+      target: 'map',
+      layers: [baseLayer, wmsLayer, wfsLayer],
+      view: new ol.View({
+        center: ol.proj.fromLonLat([-98, 38]),
+        zoom: 4
+      })
+    });
+
+    // 5. POPUP SYSTEM (Luas & Populasi Saja)
+    const popupEl = document.createElement('div');
+    popupEl.className = 'ol-popup';
+    document.body.appendChild(popupEl);
+
+    const overlay = new ol.Overlay({
+      element: popupEl,
+      positioning: 'bottom-center',
+      stopEvent: false
+    });
+    map.addOverlay(overlay);
+
+    function createPopup(props) {
+      const name = props.STATE_NAME || "Info";
+      const luas = props.LAND_KM || "0";
+      const pop = props.PERSONS || "0";
+
+      return `
+        <span class="popup-header">${name}</span>
+        <div class="data-row">
+          <span class="data-key">Luas Wilayah:</span>
+          <span class="data-val">${Number(luas).toLocaleString()} km²</span>
+        </div>
+        <div class="data-row">
+          <span class="data-key">Populasi:</span>
+          <span class="data-val">${Number(pop).toLocaleString()}</span>
+        </div>
+      `;
+    }
+
+    // Klik Interaction
+    map.on('singleclick', function (evt) {
+      const feature = map.forEachFeatureAtPixel(evt.pixel, f => f);
+      if (feature) {
+        popupEl.innerHTML = createPopup(feature.getProperties());
+        overlay.setPosition(evt.coordinate);
+        popupEl.style.display = 'block';
+      } else {
+        popupEl.style.display = 'none';
+      }
+    });
+
+    // 6. FUNCTIONS
+    async function loadWfs(cql = "") {
+      wfsSource.clear();
+      const url = `${WFS_URL}?service=WFS&version=1.1.0&request=GetFeature&typeName=${LAYER}&outputFormat=application/json&srsName=EPSG:3857${cql ? '&CQL_FILTER='+encodeURIComponent(cql) : ''}`;
+      
+      logRequest('wfs', url);
+      try {
+        const response = await fetch(url);
+        const features = new ol.format.GeoJSON().readFeatures(await response.json());
+        wfsSource.addFeatures(features);
+        document.getElementById('filter-status').textContent = `Berhasil memuat ${features.length} data.`;
+      } catch (e) {
+        document.getElementById('filter-status').textContent = "Gagal memuat data.";
+      }
+    }
+
+    // Basemap Switcher
+    document.querySelectorAll('input[name="basemap"]').forEach(radio => {
+      radio.addEventListener("change", e => baseLayer.setVisible(e.target.value === "osm"));
+    });
+
+    document.getElementById('toggle-wms').addEventListener('change', e => wmsLayer.setVisible(e.target.checked));
+    document.getElementById('toggle-wfs').addEventListener('change', e => wfsLayer.setVisible(e.target.checked));
+    document.getElementById('state-filter').addEventListener('change', e => loadWfs(e.target.value));
+    document.getElementById('btn-wfs-extent').addEventListener('click', () => {
+      const extent = wfsSource.getExtent();
+      if (extent[0] !== Infinity) map.getView().fit(extent, { duration: 800 });
+    });
+    document.getElementById("btn-clear-log").addEventListener("click", () => {
+      document.getElementById("request-log-entries").innerHTML = "";
+    });
+
+    function logRequest(kind, url) {
+      const container = document.getElementById("request-log-entries");
+      const entry = document.createElement("div");
+      entry.className = "entry";
+      entry.innerHTML = `<span class="label ${kind}">${kind.toUpperCase()}</span> ${url}`;
+      container.prepend(entry);
+    }
+
+    loadWfs();
+  </script>
+</body>
+</html>
